@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Dark glass pill interior -->
+    <path
+        android:fillColor="#FF0E261C"
+        android:pathData="M41,36 L67,36 A18,18 0 0 1 67,72 L41,72 A18,18 0 0 1 41,36 Z" />
+
+    <!-- Luminous Zong lime-emerald pill stroke -->
+    <path
+        android:pathData="M41,36 L67,36 A18,18 0 0 1 67,72 L41,72 A18,18 0 0 1 41,36 Z"
+        android:strokeWidth="2.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="85"
+                android:endY="72"
+                android:startX="23"
+                android:startY="36"
+                android:type="linear">
+                <item
+                    android:color="#FFA6F24B"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF47D174"
+                    android:offset="0.6" />
+                <item
+                    android:color="#FF29A869"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 3 ascending rounded cellular signal bars -->
+    <path
+        android:fillColor="#FFECFDF3"
+        android:pathData="M37.25,55 A2.25,2.25 0 0 1 39.5,57.25 L39.5,60.75 A2.25,2.25 0 0 1 35,60.75 L35,57.25 A2.25,2.25 0 0 1 37.25,55 Z" />
+    <path
+        android:fillColor="#FFECFDF3"
+        android:pathData="M44.75,50 A2.25,2.25 0 0 1 47,52.25 L47,60.75 A2.25,2.25 0 0 1 42.5,60.75 L42.5,52.25 A2.25,2.25 0 0 1 44.75,50 Z" />
+    <path
+        android:fillColor="#FFA6F24B"
+        android:pathData="M52.25,45 A2.25,2.25 0 0 1 54.5,47.25 L54.5,60.75 A2.25,2.25 0 0 1 50,60.75 L50,47.25 A2.25,2.25 0 0 1 52.25,45 Z" />
+
+    <!-- Data gauge track circle on right -->
+    <path
+        android:pathData="M67,45 A9,9 0 1 1 66.99,45 Z"
+        android:strokeColor="#FF23523D"
+        android:strokeWidth="2.8" />
+
+    <!-- Active data gauge arc (270 deg) -->
+    <path
+        android:pathData="M67,45 A9,9 0 1 1 58,54"
+        android:strokeColor="#FF92E33E"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.8" />
+
+    <!-- Zong magenta-pink live pulse dot -->
+    <path
+        android:fillAlpha="0.32"
+        android:fillColor="#FFF01E8C"
+        android:pathData="M67,54 m-5.2,0 a5.2,5.2 0 1,0 10.4,0 a5.2,5.2 0 1,0 -10.4,0" />
+    <path
+        android:fillColor="#FFF01E8C"
+        android:pathData="M67,54 m-3.2,0 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0" />
+</vector>
