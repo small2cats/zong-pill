@@ -14,6 +14,7 @@ import android.widget.RemoteViews
 import android.widget.TextView
 import dev.alizard.zongpill.data.RootShell
 import dev.alizard.zongpill.data.StateStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -21,6 +22,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * A widget frame is a genuine live refresh only when the widget's own "last updated"
+ * timestamp text differs from the timestamp cached before the refresh trigger.
+ * (The timestamp has minute resolution; a refresh landing in the same minute as the
+ * previous one simply counts as not-new, which is safe: no re-anchor happens.)
+ */
+internal fun isFreshWidgetUpdate(cachedUpdatedText: String?, newUpdatedText: String): Boolean {
+    val newText = newUpdatedText.trim()
+    if (newText.isEmpty()) return false
+    return newText != cachedUpdatedText?.trim()
+}
 
 object ZongWidgetBridge {
 
@@ -141,7 +154,7 @@ object ZongWidgetBridge {
         var triggerSentAtMs = Long.MAX_VALUE
         var cachedUpdatedText: String? = null
         var sawLoadingAfterTrigger = false
-        var fallbackPostTriggerResult: WidgetResult? = null
+        var stalePostTriggerResult: WidgetResult? = null
         val liveDeferred = CompletableDeferred<WidgetResult>()
         var host: SilentWidgetHost? = null
         var hostView: SilentWidgetHostView? = null
@@ -167,10 +180,14 @@ object ZongWidgetBridge {
                         if (now < triggerSentAtMs) {
                             cachedUpdatedText = result.lastUpdatedText
                         } else if (!liveDeferred.isCompleted) {
-                            if (sawLoadingAfterTrigger || result.lastUpdatedText != cachedUpdatedText) {
+                            // Fresh ONLY if the widget's own "last updated" clock moved.
+                            // A loading spinner followed by a repaint of the same timestamp
+                            // means My Zong failed to fetch new data; accepting it as live
+                            // would re-anchor the countdown to a stale (too high) value.
+                            if (isFreshWidgetUpdate(cachedUpdatedText, result.lastUpdatedText)) {
                                 liveDeferred.complete(result)
                             } else {
-                                fallbackPostTriggerResult = result
+                                stalePostTriggerResult = result
                             }
                         }
                     }
@@ -229,7 +246,20 @@ object ZongWidgetBridge {
             val fresh = withTimeoutOrNull(timeoutMs) {
                 liveDeferred.await()
             }
-            return@withLock fresh ?: fallbackPostTriggerResult
+            if (fresh == null && stalePostTriggerResult != null) {
+                Log.i(
+                    TAG,
+                    "Widget repainted stale data (updated='${stalePostTriggerResult!!.lastUpdatedText}', " +
+                        "sawLoading=$sawLoadingAfterTrigger); discarding instead of re-anchoring"
+                )
+            }
+            // Never fall back to a stale frame: returning null lets the repository keep
+            // counting down from the previous genuine baseline via TrafficStats.
+            return@withLock fresh
+        } catch (e: CancellationException) {
+            // Never swallow cancellation as a "null result": callers (tile scope, repo
+            // timeout) cancel precisely to abort the sync and keep the previous snapshot.
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "fetchLiveFromWidget error: ${e.message}")
             return@withLock null

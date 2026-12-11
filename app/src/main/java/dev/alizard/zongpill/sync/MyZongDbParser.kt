@@ -59,6 +59,7 @@ object MyZongDbParser {
         }
 
         val allBuckets = mutableListOf<DataBucket>()
+        val dataFlags = mutableListOf<Boolean>()
         val detailsArr = rc.optJSONArray("ResourceDetails")
         if (detailsArr != null) {
             for (i in 0 until detailsArr.length()) {
@@ -86,18 +87,26 @@ object MyZongDbParser {
                             expiresAtEpochMs = expEpoch
                         )
                     )
+                    dataFlags.add(isDataUnit(unit))
                 }
             }
         }
 
+        // A bundle can also carry voice/SMS sub-resources whose "RemainingResources" are
+        // minutes/counts, not MB. Only data-unit buckets may contribute to internet totals.
+        // If no bucket carries a recognisable data unit, fall back to treating all as data.
+        val anyDataUnit = dataFlags.any { it }
+        val dataBuckets = allBuckets.filterIndexed { idx, _ -> !anyDataUnit || dataFlags[idx] }
+        val allDataEffective = if (anyDataUnit) dataBuckets else allBuckets
+
         // Critical: Zong keeps exhausted (0 MB) expired/used buckets in PackageSubscriptionDetail.
         // Always filter for RemainingResources > 0 before choosing active quota & expiry.
-        val positiveBuckets = allBuckets.filter { it.remainingMb > 0.0 }
+        val positiveBuckets = allDataEffective.filter { it.remainingMb > 0.0 }
         val chosenBuckets = if (positiveBuckets.isNotEmpty()) {
             positiveBuckets
         } else {
             // Fallback to most recently expiring bucket when all buckets are 0 MB
-            val latest = allBuckets.maxByOrNull { it.expiresAtEpochMs ?: Long.MIN_VALUE }
+            val latest = allDataEffective.maxByOrNull { it.expiresAtEpochMs ?: Long.MIN_VALUE }
             if (latest != null) listOf(latest) else emptyList()
         }
 
@@ -110,10 +119,23 @@ object MyZongDbParser {
             chosenBuckets.sumOf { it.totalMb }.takeIf { it > 0.0 }
         }
 
+        val bucketSumMb = positiveBuckets.sumOf { it.remainingMb }
+            .takeIf { positiveBuckets.isNotEmpty() }
         val effectiveRemMb = when {
+            summaryRemInternet != null && bucketSumMb != null -> {
+                // Cross-check: summary and the unit-tagged buckets should agree. A wild
+                // disagreement means one side is in different units/format; trust the
+                // buckets, which carry explicit ResourceUnit values.
+                val toleranceMb = maxOf(50.0, bucketSumMb * 0.25)
+                if (kotlin.math.abs(summaryRemInternet - bucketSumMb) > toleranceMb) {
+                    bucketSumMb
+                } else {
+                    summaryRemInternet
+                }
+            }
             summaryRemInternet != null -> summaryRemInternet
-            positiveBuckets.isNotEmpty() -> positiveBuckets.sumOf { it.remainingMb }
-            allBuckets.isNotEmpty() -> 0.0
+            bucketSumMb != null -> bucketSumMb
+            allDataEffective.isNotEmpty() -> 0.0
             else -> null
         }
 
@@ -131,8 +153,16 @@ object MyZongDbParser {
         )
     }
 
+    internal fun isDataUnit(unit: String): Boolean {
+        return when (unit.trim().lowercase(Locale.US)) {
+            "kb", "kbs", "mb", "mbs", "gb", "gbs", "tb", "tbs" -> true
+            else -> false
+        }
+    }
+
     internal fun toMegabytes(value: Double, unit: String): Double {
-        return when (unit.lowercase(Locale.US)) {
+        return when (unit.trim().lowercase(Locale.US)) {
+            "tb", "tbs" -> value * 1024.0 * 1024.0
             "gb", "gbs" -> value * 1024.0
             "kb", "kbs" -> value / 1024.0
             else -> value

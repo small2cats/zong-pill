@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -44,6 +45,7 @@ data class ZongSnapshot(
     val lastSyncEpochMs: Long = 0L,
     val lastSyncSource: String = "Not synced",
     val lastDbMtimeSec: Long = 0L,
+    val lastDbContentHash: String? = null,
     val baselineMobileBytes: Long = -1L,
     val baselineBootElapsedMs: Long = 0L,
     val lastError: String? = null
@@ -155,9 +157,45 @@ data class ZongSnapshot(
         return listOf(packageName.orEmpty(), expiresOnRaw.orEmpty()).joinToString("|")
     }
 
+    /** Identity of the purchased quota for the monotonic guard (package + expiry + total). */
+    fun guardCycleKey(): String {
+        return listOf(
+            packageName.orEmpty(),
+            expiresOnRaw.orEmpty(),
+            totalPackageMb?.toString().orEmpty()
+        ).joinToString("|")
+    }
+
     companion object {
         private val DETAIL_EXPIRY_FMT: DateTimeFormatter =
             DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US)
+
+        /** Stable hash of the raw My Zong DB payload, used to detect genuine content changes. */
+        fun dbContentHash(rawJson: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(rawJson.trim().toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        /**
+         * Monotonic guard: within the same package cycle an *untrusted* source (local DB
+         * cache) must never raise the remaining amount far above the live estimate, because
+         * that almost certainly means a stale snapshot was re-anchored (baseline reset to
+         * now), making the pill jump up. Fresh widget fetches and cycle changes (new bundle,
+         * add-on, new expiry/total) are always accepted. Small upward corrections within
+         * tolerance are accepted.
+         */
+        fun acceptServerRemainingMb(
+            prevLiveMb: Double?,
+            newMb: Double,
+            cycleChanged: Boolean,
+            trustedFreshSource: Boolean
+        ): Boolean {
+            if (cycleChanged || trustedFreshSource) return true
+            val prev = prevLiveMb ?: return true
+            val toleranceMb = maxOf(25.0, prev * 0.01)
+            return newMb <= prev + toleranceMb
+        }
 
         fun formatDataCompact(mb: Double): String {
             val safe = mb.coerceAtLeast(0.0)

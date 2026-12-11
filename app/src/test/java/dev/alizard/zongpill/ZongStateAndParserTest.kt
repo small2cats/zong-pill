@@ -3,6 +3,7 @@ package dev.alizard.zongpill
 import dev.alizard.zongpill.data.KARACHI_ZONE
 import dev.alizard.zongpill.data.ZongSnapshot
 import dev.alizard.zongpill.sync.MyZongDbParser
+import dev.alizard.zongpill.sync.isFreshWidgetUpdate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -90,6 +91,118 @@ class ZongStateAndParserTest {
         )
         assertEquals(654.0, afterReboot!!, 0.01)
     }
+
+    @Test
+    fun parserIgnoresNonDataBucketsAndSummaryUnitMismatch() {
+        // Summary claims 2 (wrong units) while unit-tagged buckets say 2048 MB;
+        // voice/SMS sub-resources must not pollute the internet total.
+        val json = """
+            {
+              "ResultContent": {
+                "ResourceDetails": [
+                  {
+                    "PromotionName": "monthly 4gb",
+                    "PackageSubscriptionDetail": [
+                      {
+                        "ExpiresOn": "23:59:59 20-12-2026",
+                        "PromName": "Make own bundle-30 days",
+                        "RemainingResources": "2048",
+                        "ResourceUnit": "MBs",
+                        "TotalResources": "4096"
+                      },
+                      {
+                        "ExpiresOn": "23:59:59 20-12-2026",
+                        "PromName": "Make own bundle-30 days",
+                        "RemainingResources": "45",
+                        "ResourceUnit": "Mins",
+                        "TotalResources": "100"
+                      },
+                      {
+                        "ExpiresOn": "23:59:59 20-12-2026",
+                        "PromName": "Make own bundle-30 days",
+                        "RemainingResources": "12",
+                        "ResourceUnit": "SMS",
+                        "TotalResources": "100"
+                      }
+                    ]
+                  }
+                ],
+                "ResourceSummary": {
+                  "RemainingInternet": 2,
+                  "RemainingSms": 12,
+                  "RemainingVoice": 45
+                },
+                "UserInf": { "Balance": "10" }
+              }
+            }
+        """.trimIndent()
+        val parsed = MyZongDbParser.parse(json)
+        assertNotNull(parsed)
+        assertEquals(2048.0, parsed!!.remainingInternetMb!!, 0.01)
+        assertEquals(4096.0, parsed.totalPackageMb!!, 0.01)
+        assertEquals(1, parsed.activeBuckets.size)
+    }
+
+    @Test
+    fun dbContentHashAndMonotonicGuard() {
+        assertEquals(
+            ZongSnapshot.dbContentHash(sampleDbJson),
+            ZongSnapshot.dbContentHash("  $sampleDbJson\n")
+        )
+        assertFalse(
+            ZongSnapshot.dbContentHash(sampleDbJson) ==
+                ZongSnapshot.dbContentHash(sampleDbJson.replace("654", "650"))
+        )
+
+        // Same cycle, untrusted DB source jumps from 600 live back to stale 4096 -> reject.
+        assertFalse(
+            ZongSnapshot.acceptServerRemainingMb(
+                prevLiveMb = 600.0, newMb = 4096.0,
+                cycleChanged = false, trustedFreshSource = false
+            )
+        )
+        // Small upward correction within tolerance -> accept.
+        assertTrue(
+            ZongSnapshot.acceptServerRemainingMb(
+                prevLiveMb = 600.0, newMb = 615.0,
+                cycleChanged = false, trustedFreshSource = false
+            )
+        )
+        // Cycle change (new bundle/add-on) -> accept regardless.
+        assertTrue(
+            ZongSnapshot.acceptServerRemainingMb(
+                prevLiveMb = 600.0, newMb = 4096.0,
+                cycleChanged = true, trustedFreshSource = false
+            )
+        )
+        // Fresh widget fetch -> accept regardless.
+        assertTrue(
+            ZongSnapshot.acceptServerRemainingMb(
+                prevLiveMb = 600.0, newMb = 4096.0,
+                cycleChanged = false, trustedFreshSource = true
+            )
+        )
+        // No previous estimate -> accept.
+        assertTrue(
+            ZongSnapshot.acceptServerRemainingMb(
+                prevLiveMb = null, newMb = 4096.0,
+                cycleChanged = false, trustedFreshSource = false
+            )
+        )
+    }
+
+    @Test
+    fun widgetFreshnessRequiresTimestampChange() {
+        // Repainted stale frame (same widget clock text) -> not fresh, even after loading.
+        assertFalse(isFreshWidgetUpdate("10:24", "10:24"))
+        // Widget clock advanced -> genuine refresh.
+        assertTrue(isFreshWidgetUpdate("10:24", "10:25"))
+        // No cached frame captured -> any timestamped frame counts as new.
+        assertTrue(isFreshWidgetUpdate(null, "10:24"))
+        // Blank timestamp -> never fresh.
+        assertFalse(isFreshWidgetUpdate("10:24", "  "))
+    }
+
 
     @Test
     fun tileFormattingAndExpiryTodayDetection() {

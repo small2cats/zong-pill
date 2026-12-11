@@ -78,7 +78,8 @@ object RootShell {
             WAL=/data/data/com.zong.customercare/databases/myzong_db-wal
             [ -r "${'$'}DB" ] || exit 2
             MT=${'$'}(stat -c %Y "${'$'}WAL" "${'$'}DB" 2>/dev/null | sort -nr | head -n 1)
-            JSON=${'$'}(sqlite3 "${'$'}DB" "SELECT usage_details FROM user_usage LIMIT 1;" 2>/dev/null)
+            JSON=${'$'}(sqlite3 "${'$'}DB" "SELECT usage_details FROM user_usage ORDER BY rowid DESC LIMIT 1;" 2>/dev/null)
+            case "${'$'}JSON" in \{*) ;; *) JSON=${'$'}(sqlite3 "${'$'}DB" "SELECT usage_details FROM user_usage LIMIT 1;" 2>/dev/null) ;; esac
             printf '%s\n%s\n' "${'$'}MT" "${'$'}JSON"
         """.trimIndent()
         val res = execRoot(cmd, timeoutSec = 10L)

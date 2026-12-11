@@ -114,6 +114,7 @@ class StateStore private constructor(context: Context) {
             put("lastSyncEpochMs", s.lastSyncEpochMs)
             put("lastSyncSource", s.lastSyncSource)
             put("lastDbMtimeSec", s.lastDbMtimeSec)
+            if (s.lastDbContentHash != null) put("lastDbContentHash", s.lastDbContentHash)
             put("baselineMobileBytes", s.baselineMobileBytes)
             put("baselineBootElapsedMs", s.baselineBootElapsedMs)
             if (s.lastError != null) put("lastError", s.lastError)
@@ -151,6 +152,7 @@ class StateStore private constructor(context: Context) {
             lastSyncEpochMs = j.optLong("lastSyncEpochMs", 0L),
             lastSyncSource = j.optString("lastSyncSource", "Not synced"),
             lastDbMtimeSec = j.optLong("lastDbMtimeSec", 0L),
+            lastDbContentHash = if (j.has("lastDbContentHash")) j.optString("lastDbContentHash") else null,
             baselineMobileBytes = j.optLong("baselineMobileBytes", -1L),
             baselineBootElapsedMs = j.optLong("baselineBootElapsedMs", 0L),
             lastError = if (j.has("lastError")) j.optString("lastError") else null

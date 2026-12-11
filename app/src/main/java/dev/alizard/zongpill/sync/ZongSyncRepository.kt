@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 object ZongSyncRepository {
 
@@ -46,61 +47,109 @@ object ZongSyncRepository {
         val store = StateStore.getInstance(appCtx)
         val prev = store.getSnapshot()
         val nowMs = System.currentTimeMillis()
+        val prevLiveMb = prev.computeLiveRemainingMb(
+            readCurrentMobileBytes(),
+            SystemClock.elapsedRealtime()
+        )
 
-        // 1. Always inspect My Zong local SQLite cache (instant & gives package expiry/total MB)
+        // 1. Always inspect My Zong local SQLite cache (instant & gives package expiry/total MB).
+        //    The DB mtime (incl. WAL) bumps on ANY SQLite write, so mtime alone must never
+        //    re-anchor the countdown: only a genuine change of the usage payload may ingest.
         val dbRead = withContext(Dispatchers.IO) { RootShell.readMyZongDbUsage() }
         val parsedDb = dbRead?.let { MyZongDbParser.parse(it.usageJson) }
         val dbMtimeSec = dbRead?.mtimeSec ?: prev.lastDbMtimeSec
-        val dbIsNewer = dbRead != null && (dbRead.mtimeSec > prev.lastDbMtimeSec || !prev.hasData)
+        val newDbHash = dbRead?.let { ZongSnapshot.dbContentHash(it.usageJson) }
+        val dbContentChanged = parsedDb != null && newDbHash != prev.lastDbContentHash
 
         var merged = prev.copy(
-            totalPackageMb = parsedDb?.totalPackageMb ?: prev.totalPackageMb,
-            balanceExpiryText = parsedDb?.balanceExpiryText ?: prev.balanceExpiryText,
-            packageName = parsedDb?.packageName ?: prev.packageName,
-            expiresAtEpochMs = parsedDb?.expiresAtEpochMs ?: prev.expiresAtEpochMs,
-            expiresOnRaw = parsedDb?.expiresOnRaw ?: prev.expiresOnRaw,
-            activeBuckets = if (parsedDb != null) parsedDb.activeBuckets else prev.activeBuckets,
-            lastDbMtimeSec = dbMtimeSec
+            lastDbMtimeSec = dbMtimeSec,
+            lastDbContentHash = newDbHash ?: prev.lastDbContentHash
         )
 
-        if (dbIsNewer && parsedDb != null) {
-            val bytesNow = readCurrentMobileBytes()
-            val elapsedNow = SystemClock.elapsedRealtime()
-            val dbEpochMs = (dbMtimeSec * 1000L).takeIf { it > 0L } ?: nowMs
-            merged = merged.copy(
-                serverRemainingMb = parsedDb.remainingInternetMb ?: merged.serverRemainingMb,
-                balancePkr = parsedDb.balancePkr ?: merged.balancePkr,
-                remainingMins = parsedDb.remainingMins ?: merged.remainingMins,
-                remainingSms = parsedDb.remainingSms ?: merged.remainingSms,
-                lastSyncEpochMs = maxOf(prev.lastSyncEpochMs, dbEpochMs),
-                lastSyncSource = "My Zong cache",
-                baselineMobileBytes = bytesNow,
-                baselineBootElapsedMs = elapsedNow,
-                lastError = null
+        if (dbContentChanged && parsedDb != null) {
+            val cycleChanged =
+                (parsedDb.packageName ?: prev.packageName) != prev.packageName ||
+                    (parsedDb.expiresOnRaw ?: prev.expiresOnRaw) != prev.expiresOnRaw ||
+                    (parsedDb.totalPackageMb ?: prev.totalPackageMb) != prev.totalPackageMb
+            val newRemaining = parsedDb.remainingInternetMb
+            val accepted = newRemaining == null || ZongSnapshot.acceptServerRemainingMb(
+                prevLiveMb = prevLiveMb,
+                newMb = newRemaining,
+                cycleChanged = cycleChanged,
+                trustedFreshSource = false
             )
-            Log.i(
-                TAG,
-                "Updated from newer myzong_db mtime=$dbMtimeSec rem=${merged.serverRemainingMb} bal=${merged.balancePkr}"
-            )
+            if (accepted) {
+                // Re-anchor the TrafficStats baseline only when a new server-remaining
+                // value is ingested; metadata/balance-only updates must not reset it.
+                val reanchor = newRemaining != null
+                merged = merged.copy(
+                    totalPackageMb = parsedDb.totalPackageMb ?: merged.totalPackageMb,
+                    balanceExpiryText = parsedDb.balanceExpiryText ?: merged.balanceExpiryText,
+                    packageName = parsedDb.packageName ?: merged.packageName,
+                    expiresAtEpochMs = parsedDb.expiresAtEpochMs ?: merged.expiresAtEpochMs,
+                    expiresOnRaw = parsedDb.expiresOnRaw ?: merged.expiresOnRaw,
+                    activeBuckets = parsedDb.activeBuckets,
+                    serverRemainingMb = newRemaining ?: merged.serverRemainingMb,
+                    balancePkr = parsedDb.balancePkr ?: merged.balancePkr,
+                    remainingMins = parsedDb.remainingMins ?: merged.remainingMins,
+                    remainingSms = parsedDb.remainingSms ?: merged.remainingSms,
+                    lastSyncEpochMs = if (reanchor) nowMs else merged.lastSyncEpochMs,
+                    lastSyncSource = if (reanchor) "My Zong cache" else merged.lastSyncSource,
+                    baselineMobileBytes = if (reanchor) {
+                        readCurrentMobileBytes()
+                    } else {
+                        merged.baselineMobileBytes
+                    },
+                    baselineBootElapsedMs = if (reanchor) {
+                        SystemClock.elapsedRealtime()
+                    } else {
+                        merged.baselineBootElapsedMs
+                    },
+                    lastError = if (reanchor) null else merged.lastError
+                )
+                Log.i(
+                    TAG,
+                    "Updated from changed myzong_db content (mtime=$dbMtimeSec) " +
+                        "rem=${merged.serverRemainingMb} bal=${merged.balancePkr}"
+                )
+            } else {
+                Log.w(
+                    TAG,
+                    "Rejected implausible DB remaining jump-up: prevLive=$prevLiveMb " +
+                        "new=$newRemaining sameCycle=${!cycleChanged}; keeping countdown"
+                )
+            }
         }
 
-        // 2. If online, trigger silent headless widget refresh so balance & MB stay live
+        // 2. If online, trigger silent headless widget refresh so balance & MB stay live.
+        //    The bridge only returns results whose widget timestamp actually advanced, so
+        //    a stale repaint can no longer masquerade as a live sync.
         val withinCooldown = !force && prev.hasData && (nowMs - prev.lastSyncEpochMs < 15_000L)
         if (allowNetwork && !withinCooldown && isNetworkConnected(appCtx)) {
-            val widgetRes = ZongWidgetBridge.fetchLiveFromWidget(appCtx)
+            // Capture the baseline BEFORE triggering: the server snapshot is taken after
+            // this moment, so traffic during the fetch must count against it.
+            val preTriggerBytes = readCurrentMobileBytes()
+            val preTriggerElapsed = SystemClock.elapsedRealtime()
+            // Hard backstop: a wedged bridge must never hold syncLock indefinitely.
+            val widgetRes = withTimeoutOrNull(25_000L) {
+                ZongWidgetBridge.fetchLiveFromWidget(appCtx)
+            }
             if (widgetRes != null) {
-                val bytesNow = readCurrentMobileBytes()
-                val elapsedNow = SystemClock.elapsedRealtime()
+                val reanchor = widgetRes.remainingDataMb != null
                 merged = merged.copy(
                     serverRemainingMb = widgetRes.remainingDataMb ?: merged.serverRemainingMb,
                     balancePkr = widgetRes.balancePkr ?: merged.balancePkr,
                     remainingMins = widgetRes.mins ?: merged.remainingMins,
                     remainingSms = widgetRes.sms ?: merged.remainingSms,
-                    lastSyncEpochMs = widgetRes.fetchedAtMs,
-                    lastSyncSource = "Zong live",
-                    baselineMobileBytes = bytesNow,
-                    baselineBootElapsedMs = elapsedNow,
-                    lastError = null
+                    lastSyncEpochMs = if (reanchor) widgetRes.fetchedAtMs else merged.lastSyncEpochMs,
+                    lastSyncSource = if (reanchor) "Zong live" else merged.lastSyncSource,
+                    baselineMobileBytes = if (reanchor) preTriggerBytes else merged.baselineMobileBytes,
+                    baselineBootElapsedMs = if (reanchor) {
+                        preTriggerElapsed
+                    } else {
+                        merged.baselineBootElapsedMs
+                    },
+                    lastError = if (reanchor) null else merged.lastError
                 )
                 Log.i(
                     TAG,
