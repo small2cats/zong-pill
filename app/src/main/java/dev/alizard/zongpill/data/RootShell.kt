@@ -96,9 +96,13 @@ object RootShell {
     }
 
     fun triggerMyZongWidgetBroadcast(): Boolean {
+        // MyZongWidget.onReceive only starts its WidgetResponse server fetch when the
+        // action is APPWIDGET_UPDATE (the same action its ivRefresh PendingIntent uses).
+        // `myywidget.MyAppWidgetProvider.ACTION_CLICK` is ignored by the receiver, which
+        // made every "live" sync a silent no-op.
         val cmd =
             "cmd deviceidle tempwhitelist -d 25000 com.zong.customercare >/dev/null 2>&1; " +
-                "am broadcast -a myywidget.MyAppWidgetProvider.ACTION_CLICK " +
+                "am broadcast -a android.appwidget.action.APPWIDGET_UPDATE " +
                 "-n com.zong.customercare/.widget.MyZongWidget --receiver-foreground"
         val res = execRoot(cmd, timeoutSec = 8L)
         if (res.exitCode != 0) {

@@ -24,14 +24,25 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * A widget frame is a genuine live refresh only when the widget's own "last updated"
- * timestamp text differs from the timestamp cached before the refresh trigger.
- * (The timestamp has minute resolution; a refresh landing in the same minute as the
- * previous one simply counts as not-new, which is safe: no re-anchor happens.)
+ * A widget frame is a genuine live refresh when either:
+ *  - MyZongWidget first pushed its placeholder layout after our trigger (the receiver
+ *    always calls onUpdate() before starting the server request, so a placeholder is
+ *    followed by a real WidgetResponse render), or
+ *  - the widget's own "last updated" clock text advanced past the cached frame.
+ *
+ * The "last updated" text alone is not proof of freshness: the decompiled widget sets it
+ * from System.currentTimeMillis() on every render, so a repaint can advance it without
+ * any network fetch. Conversely, a genuine fetch completing in the same minute as the
+ * cached render keeps the same text. That is why the placeholder signal takes priority.
  */
-internal fun isFreshWidgetUpdate(cachedUpdatedText: String?, newUpdatedText: String): Boolean {
+internal fun isFreshWidgetUpdate(
+    cachedUpdatedText: String?,
+    newUpdatedText: String,
+    sawPlaceholderAfterTrigger: Boolean
+): Boolean {
     val newText = newUpdatedText.trim()
     if (newText.isEmpty()) return false
+    if (sawPlaceholderAfterTrigger) return true
     return newText != cachedUpdatedText?.trim()
 }
 
@@ -154,6 +165,10 @@ object ZongWidgetBridge {
         var triggerSentAtMs = Long.MAX_VALUE
         var cachedUpdatedText: String? = null
         var sawLoadingAfterTrigger = false
+        // MyZongWidget.onUpdate() pushes an empty placeholder layout, then the async
+        // WidgetResponse request pushes the real data. Seeing the placeholder after our
+        // trigger proves any following data frame came from that fresh fetch.
+        var sawPlaceholderAfterTrigger = false
         var stalePostTriggerResult: WidgetResult? = null
         val liveDeferred = CompletableDeferred<WidgetResult>()
         var host: SilentWidgetHost? = null
@@ -173,6 +188,12 @@ object ZongWidgetBridge {
                     onLoading = {
                         if (System.currentTimeMillis() >= triggerSentAtMs) {
                             sawLoadingAfterTrigger = true
+                            sawPlaceholderAfterTrigger = true
+                        }
+                    },
+                    onPlaceholder = {
+                        if (System.currentTimeMillis() >= triggerSentAtMs) {
+                            sawPlaceholderAfterTrigger = true
                         }
                     },
                     onResult = { result ->
@@ -180,11 +201,17 @@ object ZongWidgetBridge {
                         if (now < triggerSentAtMs) {
                             cachedUpdatedText = result.lastUpdatedText
                         } else if (!liveDeferred.isCompleted) {
-                            // Fresh ONLY if the widget's own "last updated" clock moved.
-                            // A loading spinner followed by a repaint of the same timestamp
-                            // means My Zong failed to fetch new data; accepting it as live
-                            // would re-anchor the countdown to a stale (too high) value.
-                            if (isFreshWidgetUpdate(cachedUpdatedText, result.lastUpdatedText)) {
+                            // Accept only a post-trigger data frame backed by the
+                            // placeholder/onUpdate sequence or by an advanced clock.
+                            // A stale repaint with an unchanged clock is discarded so it
+                            // cannot re-anchor the countdown.
+                            if (
+                                isFreshWidgetUpdate(
+                                    cachedUpdatedText,
+                                    result.lastUpdatedText,
+                                    sawPlaceholderAfterTrigger
+                                )
+                            ) {
                                 liveDeferred.complete(result)
                             } else {
                                 stalePostTriggerResult = result
@@ -241,6 +268,15 @@ object ZongWidgetBridge {
                     rv != null && rv.hasOnClickListeners() && rv.performClick()
                 }
                 Log.d(TAG, "Non-root ivRefresh.performClick()=$clicked (widgetId=$widgetId)")
+            } else {
+                // A frozen/not-yet-thawed My Zong process occasionally swallows the first
+                // broadcast. onUpdate() renders the placeholder synchronously, so if no
+                // fetch completed shortly after the trigger, retry once.
+                delay(3_500L)
+                if (!liveDeferred.isCompleted) {
+                    Log.w(TAG, "No widget result 3.5s after trigger; retrying broadcast once")
+                    withContext(Dispatchers.IO) { RootShell.triggerMyZongWidgetBroadcast() }
+                }
             }
 
             val fresh = withTimeoutOrNull(timeoutMs) {
@@ -250,7 +286,8 @@ object ZongWidgetBridge {
                 Log.i(
                     TAG,
                     "Widget repainted stale data (updated='${stalePostTriggerResult!!.lastUpdatedText}', " +
-                        "sawLoading=$sawLoadingAfterTrigger); discarding instead of re-anchoring"
+                        "sawLoading=$sawLoadingAfterTrigger, " +
+                        "sawPlaceholder=$sawPlaceholderAfterTrigger); discarding instead of re-anchoring"
                 )
             }
             // Never fall back to a stale frame: returning null lets the repository keep
@@ -316,6 +353,7 @@ object ZongWidgetBridge {
         hostId: Int,
         private val ids: ZongViewIds,
         private val onLoading: () -> Unit,
+        private val onPlaceholder: () -> Unit,
         private val onResult: (WidgetResult) -> Unit
     ) : AppWidgetHost(context, hostId) {
         override fun onCreateView(
@@ -323,7 +361,7 @@ object ZongWidgetBridge {
             appWidgetId: Int,
             appWidget: AppWidgetProviderInfo?
         ): AppWidgetHostView {
-            return SilentWidgetHostView(context, ids, onLoading, onResult)
+            return SilentWidgetHostView(context, ids, onLoading, onPlaceholder, onResult)
         }
     }
 
@@ -331,6 +369,7 @@ object ZongWidgetBridge {
         context: Context,
         private val ids: ZongViewIds,
         private val onLoading: () -> Unit,
+        private val onPlaceholder: () -> Unit,
         private val onResult: (WidgetResult) -> Unit
     ) : AppWidgetHostView(context) {
 
@@ -355,7 +394,11 @@ object ZongWidgetBridge {
                 onLoading()
                 return
             }
-            if (!TIME_PATTERN.containsMatchIn(updatedText)) return
+            if (!TIME_PATTERN.containsMatchIn(updatedText)) {
+                // Freshly inflated placeholder layout (no data/timestamp yet).
+                onPlaceholder()
+                return
+            }
 
             val bal = parseNumber(balText)
             val dataMb = parseNumber(dataText)

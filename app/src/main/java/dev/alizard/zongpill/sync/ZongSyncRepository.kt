@@ -135,6 +135,12 @@ object ZongSyncRepository {
                 ZongWidgetBridge.fetchLiveFromWidget(appCtx)
             }
             if (widgetRes != null) {
+                Log.i(
+                    TAG,
+                    "Live widget frame: upd='${widgetRes.lastUpdatedText}' " +
+                        "rem=${widgetRes.remainingDataMb} bal=${widgetRes.balancePkr} " +
+                        "mins=${widgetRes.mins} sms=${widgetRes.sms}"
+                )
                 val reanchor = widgetRes.remainingDataMb != null
                 merged = merged.copy(
                     serverRemainingMb = widgetRes.remainingDataMb ?: merged.serverRemainingMb,

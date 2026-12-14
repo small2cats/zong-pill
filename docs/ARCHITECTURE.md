@@ -9,7 +9,7 @@
 ## Package Structure
 
 - `qs/ZongTileService.kt` — `TileService` lifecycle, `ContentObserver` cellular state listener, stale-check trigger (`> 15 min`), tap toggle, and long-press trampoline (`QS_TILE_PREFERENCES`).
-- `sync/ZongWidgetBridge.kt` — Headless `AppWidgetHost` binding, `RemoteViews` traversal, and refresh timeout mutex.
+- `sync/ZongWidgetBridge.kt` — Headless `AppWidgetHost` binding, `RemoteViews` traversal, and refresh timeout mutex. The widget only starts its server fetch for `android.appwidget.action.APPWIDGET_UPDATE`; its "Last updated" label is render time (`System.currentTimeMillis()`), so a fresh fetch is detected by the placeholder layout `onUpdate()` pushes after the trigger (or a loading spinner / advanced clock), never by the timestamp alone.
 - `sync/MyZongDbParser.kt` & `data/RootShell.kt` — Optional `su -M` mount-namespace read of `myzong_db`.
 - `sync/ZongSyncRepository.kt` & `sync/SyncWorker.kt` — Periodic 30-minute `WorkManager` sync and live `TrafficStats` interpolation.
 - `alerts/AlertManager.kt` — Cycle-deduplicated low-data alerts and daily `08:30 AM` `Asia/Karachi` expiry notifications.

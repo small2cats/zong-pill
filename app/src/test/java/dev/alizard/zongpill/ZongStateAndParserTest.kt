@@ -192,15 +192,18 @@ class ZongStateAndParserTest {
     }
 
     @Test
-    fun widgetFreshnessRequiresTimestampChange() {
-        // Repainted stale frame (same widget clock text) -> not fresh, even after loading.
-        assertFalse(isFreshWidgetUpdate("10:24", "10:24"))
-        // Widget clock advanced -> genuine refresh.
-        assertTrue(isFreshWidgetUpdate("10:24", "10:25"))
+    fun widgetFreshnessAcceptsPlaceholderThenSameMinuteData() {
+        // The widget re-renders its placeholder after APPWIDGET_UPDATE; the next data
+        // frame is the server response even when the minute-resolution clock is equal.
+        assertTrue(isFreshWidgetUpdate("10:24", "10:24", sawPlaceholderAfterTrigger = true))
+        // Without the placeholder, an unchanged clock means a stale repaint.
+        assertFalse(isFreshWidgetUpdate("10:24", "10:24", sawPlaceholderAfterTrigger = false))
+        // Clock advanced -> genuine refresh even if the placeholder was missed.
+        assertTrue(isFreshWidgetUpdate("10:24", "10:25", sawPlaceholderAfterTrigger = false))
         // No cached frame captured -> any timestamped frame counts as new.
-        assertTrue(isFreshWidgetUpdate(null, "10:24"))
+        assertTrue(isFreshWidgetUpdate(null, "10:24", sawPlaceholderAfterTrigger = false))
         // Blank timestamp -> never fresh.
-        assertFalse(isFreshWidgetUpdate("10:24", "  "))
+        assertFalse(isFreshWidgetUpdate("10:24", "  ", sawPlaceholderAfterTrigger = true))
     }
 
 

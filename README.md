@@ -86,7 +86,7 @@ flowchart LR
 ## Setup & Installation
 
 1. **Prerequisites:** Install and log into **My Zong** once on your device.
-2. **Install APK:** Download `zong-pill-v1.0.0.apk` from [**Releases**](https://github.com/small2cats/zong-pill/releases/latest) (`Android 12+ / minSdk 31`).
+2. **Install APK:** Download the latest `zong-pill-v1.0.2.apk` from [**Releases**](https://github.com/small2cats/zong-pill/releases/latest) (`Android 12+ / minSdk 31`).
 3. **Grant Headless Widget Bind (1-time via ADB, no root needed for widget sync):**
    ```bash
    adb shell appwidget grantbind --package dev.alizard.zongpill --user 0
