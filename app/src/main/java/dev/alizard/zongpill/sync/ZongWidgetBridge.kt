@@ -268,19 +268,21 @@ object ZongWidgetBridge {
                     rv != null && rv.hasOnClickListeners() && rv.performClick()
                 }
                 Log.d(TAG, "Non-root ivRefresh.performClick()=$clicked (widgetId=$widgetId)")
-            } else {
-                // A frozen/not-yet-thawed My Zong process occasionally swallows the first
-                // broadcast. onUpdate() renders the placeholder synchronously, so if no
-                // fetch completed shortly after the trigger, retry once.
-                delay(3_500L)
-                if (!liveDeferred.isCompleted) {
-                    Log.w(TAG, "No widget result 3.5s after trigger; retrying broadcast once")
-                    withContext(Dispatchers.IO) { RootShell.triggerMyZongWidgetBroadcast() }
-                }
             }
 
-            val fresh = withTimeoutOrNull(timeoutMs) {
-                liveDeferred.await()
+            // A frozen/not-yet-thawed My Zong process occasionally swallows the first
+            // broadcast. onUpdate() renders the placeholder synchronously, so if no
+            // fetch completed shortly after the trigger, retry once. Waiting only a
+            // short window first keeps the normal successful path fast.
+            var fresh = withTimeoutOrNull(3_500L) { liveDeferred.await() }
+            if (fresh == null && broadcastSent) {
+                Log.w(TAG, "No widget result 3.5s after trigger; retrying broadcast once")
+                withContext(Dispatchers.IO) { RootShell.triggerMyZongWidgetBroadcast() }
+            }
+            if (fresh == null) {
+                fresh = withTimeoutOrNull((timeoutMs - 3_500L).coerceAtLeast(1_000L)) {
+                    liveDeferred.await()
+                }
             }
             if (fresh == null && stalePostTriggerResult != null) {
                 Log.i(
